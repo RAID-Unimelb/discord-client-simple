@@ -76,6 +76,17 @@ async def run_dashboard(state: BotState, bot: Bot):
 
     await bot.wait_until_ready()
 
+    # Auto-discover #flint-dashboard channel if state was lost
+    if not state.dashboard_channel_id:
+        for guild in bot.guilds:
+            for ch in guild.text_channels:
+                if ch.name == "flint-dashboard":
+                    state.dashboard_channel_id = ch.id
+                    print(f"Auto-discovered dashboard channel #{ch.name}")
+                    break
+            if state.dashboard_channel_id:
+                break
+
     if not state.dashboard_channel_id:
         _dashboard_loop_running = False
         return
@@ -86,15 +97,18 @@ async def run_dashboard(state: BotState, bot: Bot):
         _dashboard_loop_running = False
         return
 
+    # Find existing dashboard message or create one
     if not state.dashboard_message:
         async for msg in channel.history(limit=20):
             if msg.author == bot.user and msg.embeds and msg.embeds[0].title == "Flint Sessions":
                 state.dashboard_message = msg
+                print(f"Found existing dashboard message in #{channel.name}")
                 break
         if not state.dashboard_message:
             embed = await build_dashboard_embed(state)
             state.dashboard_message = await channel.send(embed=embed)
-            state.save()
+            print(f"Created new dashboard message in #{channel.name}")
+        state.save()
 
     _last_hash = None
     while not bot.is_closed():

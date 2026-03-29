@@ -24,6 +24,8 @@ class BotState:
         self.question_messages: dict[int, dict] = {}
         # request IDs already posted
         self.posted_requests: set[str] = set()
+        # session IDs that already had results posted (dedup poller vs SSE)
+        self.posted_results: set[str] = set()
         # dashboard
         self.dashboard_message: discord.Message | None = None
         self.dashboard_channel_id: int | None = None
@@ -50,6 +52,7 @@ class BotState:
             "tracked_sessions": sessions_data,
             "question_messages": questions_data,
             "posted_requests": list(self.posted_requests),
+            "posted_results": list(self.posted_results),
             "dashboard": {
                 "channel_id": self.dashboard_channel_id,
                 "message_id": self.dashboard_message.id if self.dashboard_message else None,
@@ -75,21 +78,31 @@ class BotState:
         for rid in raw.get("posted_requests", []):
             self.posted_requests.add(rid)
 
+        for sid in raw.get("posted_results", []):
+            self.posted_results.add(sid)
+
         for mid_str, qinfo in raw.get("question_messages", {}).items():
             self.question_messages[int(mid_str)] = qinfo
 
         # Dashboard
         dash = raw.get("dashboard", {})
-        if dash.get("channel_id") and dash.get("message_id"):
+        if dash.get("channel_id"):
             self.dashboard_channel_id = dash["channel_id"]
             channel = bot.get_channel(self.dashboard_channel_id)
             if channel and isinstance(channel, discord.TextChannel):
-                try:
-                    self.dashboard_message = await channel.fetch_message(dash["message_id"])
-                    print(f"Restored dashboard in #{channel.name}")
-                except discord.NotFound:
-                    self.dashboard_message = None
-                    print("Dashboard message was deleted, will recreate.")
+                if dash.get("message_id"):
+                    try:
+                        self.dashboard_message = await channel.fetch_message(dash["message_id"])
+                        print(f"Restored dashboard in #{channel.name}")
+                    except discord.NotFound:
+                        self.dashboard_message = None
+                        print("Dashboard message was deleted, will recreate.")
+                else:
+                    print(f"Dashboard channel #{channel.name} restored, message will be found or created.")
+            else:
+                # Channel gone — try to find it by name
+                self.dashboard_channel_id = None
+                print("Dashboard channel not found, will search by name.")
 
         # Sessions
         restored = 0

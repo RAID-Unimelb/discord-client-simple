@@ -185,6 +185,9 @@ def extract_last_agent_text(turns: list[dict]) -> str | None:
 
 
 async def post_session_result(state: BotState, sid: str, session: dict, channel: discord.abc.Messageable):
+    if sid in state.posted_results:
+        return
+    state.posted_results.add(sid)
     result = extract_result(session)
     if not result:
         transcript = await api_get(f"/orbh/sessions/{sid}/transcript")

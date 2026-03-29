@@ -6,7 +6,7 @@ import discord
 import httpx
 from discord.ext import commands
 
-from .api import api_post
+from .api import api_get, api_post
 from .config import COMMAND_PREFIX, DISCORD_TOKEN
 from .dashboard import run_dashboard
 from .events import watch_events
@@ -88,31 +88,26 @@ async def setup_bot(bot: commands.Bot):
         if is_reply and ref_msg and ref_msg.id in state.question_messages:
             qinfo = state.question_messages[ref_msg.id]
             async with message.channel.typing():
-                resp = await api_post(f"/orbh/sessions/{qinfo['session_id']}/respond", {"text": prompt})
-                if resp and resp.get("status") == "responded":
-                    await message.add_reaction("\u2705")
-                    if qinfo.get("type") == "deferred":
-                        await api_post(
-                            f"/orbh/sessions/{qinfo['session_id']}/resume",
-                            {"prompt": f"Your deferred question has been answered: {prompt}"},
-                        )
-                else:
-                    error = resp.get("error", "Failed to respond") if resp else "Server error"
-                    await message.reply(f"Error: {error}")
+                await _respond_to_request(state, qinfo["session_id"], prompt, message)
             return
 
-        # Reply to a session embed -> resume
+        # Determine the session ID from reply or thread context
+        target_sid: str | None = None
         if is_reply and ref_msg:
-            resume_id = extract_session_id(ref_msg)
-            if resume_id:
-                async with message.channel.typing():
-                    await resume_session(state, resume_id, prompt, message.channel, message, bot)
-                return
+            target_sid = extract_session_id(ref_msg)
+        if not target_sid and is_in_thread and thread_sid:
+            target_sid = thread_sid
 
-        # Message in a tracked thread -> resume
-        if is_in_thread and thread_sid:
+        if target_sid:
+            # Check if this session is blocked/deferred — route to /respond instead of /resume
             async with message.channel.typing():
-                await resume_session(state, thread_sid, prompt, message.channel, message, bot)
+                session_data = await api_get(f"/orbh/sessions/{target_sid}")
+                if session_data and "session" in session_data:
+                    status = session_data["session"].get("status")
+                    if status in ("blocked", "deferred"):
+                        await _respond_to_request(state, target_sid, prompt, message)
+                        return
+                await resume_session(state, target_sid, prompt, message.channel, message, bot)
             return
 
         # New session
@@ -123,6 +118,16 @@ async def setup_bot(bot: commands.Bot):
                 await message.reply("Cannot connect to Flint server. Is it running?\n`flint server start`")
             except Exception as e:
                 await message.reply(f"Error: {e}")
+
+
+async def _respond_to_request(state: BotState, sid: str, text: str, message: discord.Message):
+    """Answer a pending request on a blocked/deferred session."""
+    resp = await api_post(f"/orbh/sessions/{sid}/respond", {"text": text})
+    if resp and resp.get("status") == "responded":
+        await message.add_reaction("\u2705")
+    else:
+        error = resp.get("error", "Failed to respond") if resp else "Server error"
+        await message.reply(f"Error: {error}")
 
 
 def run():

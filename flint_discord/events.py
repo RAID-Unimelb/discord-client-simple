@@ -11,6 +11,7 @@ import httpx
 
 from .api import api_get
 from .config import REQUESTS_CHANNEL_ID
+from .formatting import STATUS_EMOJI, STATUS_COLORS
 from .sessions import post_question, post_session_result, update_status_card
 
 if TYPE_CHECKING:
@@ -76,6 +77,34 @@ async def _handle_event(state: BotState, data: dict, fallback_channel: discord.a
             return
         await post_question(state, sid, {"id": rid, "type": data.get("type"), "question": data.get("question")}, target)
 
+    elif event == "request.answered":
+        rid = data.get("requestId")
+        if not rid:
+            return
+        # Find the question message and react to confirm it was answered
+        for msg_id, qinfo in state.question_messages.items():
+            if qinfo.get("request_id") == rid and qinfo.get("session_id") == sid:
+                info = state.tracked_sessions.get(sid)
+                target = info.get("thread") if info else None
+                if target:
+                    try:
+                        msg = await target.fetch_message(msg_id)
+                        await msg.add_reaction("\u2705")
+                    except discord.NotFound:
+                        pass
+                break
+
+    elif event == "session.status_changed":
+        info = state.tracked_sessions.get(sid)
+        if not info:
+            return
+        title = data.get("title") or "Session"
+        new_status = data.get("status", "unknown")
+        emoji = STATUS_EMOJI.get(new_status, "\u2753")
+        color = STATUS_COLORS.get(new_status, 0x95A5A6)
+        session_data = {"status": new_status, "title": title}
+        await update_status_card(state, sid, session_data, description=f"**{title}**\n\n{emoji} {new_status}", color=color)
+
     elif event == "session.finished":
         info = state.tracked_sessions.get(sid)
         if not info:
@@ -88,6 +117,9 @@ async def _handle_event(state: BotState, data: dict, fallback_channel: discord.a
             full = await api_get(f"/orbh/sessions/{sid}")
             if full and "session" in full:
                 await post_session_result(state, sid, full["session"], target)
+        # Clean up so poller exits immediately
+        state.tracked_sessions.pop(sid, None)
+        state.save()
 
     elif event == "session.failed":
         info = state.tracked_sessions.get(sid)
@@ -102,6 +134,9 @@ async def _handle_event(state: BotState, data: dict, fallback_channel: discord.a
             embed = discord.Embed(description="Session failed.", color=0xFF0000)
             embed.set_footer(text=f"session: {sid}")
             await target.send(content=author.mention if author else None, embed=embed)
+        # Clean up so poller exits immediately
+        state.tracked_sessions.pop(sid, None)
+        state.save()
 
     elif event == "session.cancelled":
         info = state.tracked_sessions.get(sid)
@@ -110,3 +145,6 @@ async def _handle_event(state: BotState, data: dict, fallback_channel: discord.a
         title = data.get("title") or "Session"
         session_data = {"status": "cancelled", "title": title}
         await update_status_card(state, sid, session_data, description=f"**{title}**\n\n\u23f9\ufe0f Cancelled")
+        # Clean up so poller exits immediately
+        state.tracked_sessions.pop(sid, None)
+        state.save()
